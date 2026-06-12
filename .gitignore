@@ -1,0 +1,23 @@
+# Données générées
+data/
+*.json
+*.xml
+*.csv
+*.zip
+*.gz
+
+# Credentials
+.env
+.env.local
+*.env
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+*.egg-info/
+
+# Kaggle
+.kaggle/
