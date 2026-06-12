@@ -93,12 +93,12 @@ def scan_antivirus(filepath):
     print(f"   🔍 Scan signatures malveillantes...")
     with open(filepath, "rb") as f:
         contenu = f.read(1024 * 1024)  # Lire les premiers 1 Mo
-    
+
     signatures_trouvees = []
     for sig in SIGNATURES_MALVEILLANTES:
         if sig in contenu:
             signatures_trouvees.append(sig.decode("utf-8", errors="replace")[:40])
-    
+
     if signatures_trouvees:
         for sig in signatures_trouvees:
             alertes.append(f"❌ Signature malveillante détectée : {sig}...")
@@ -123,7 +123,7 @@ def scan_antivirus(filepath):
     clamav_dispo = subprocess.run(
         ["which", "clamscan"], capture_output=True
     ).returncode == 0
-    
+
     if clamav_dispo:
         print(f"   🔍 ClamAV détecté — scan en cours...")
         result = subprocess.run(
@@ -147,7 +147,7 @@ def scan_antivirus(filepath):
         print(f"   ⚠️  Alertes ({len(alertes)}) :")
         for a in alertes:
             print(f"      {a}")
-    
+
     if not ok:
         print(f"   ❌ SCAN ÉCHOUÉ — fichier potentiellement dangereux")
         print(f"   SHA256 : {hash_sha256}")
@@ -156,7 +156,7 @@ def scan_antivirus(filepath):
         print(f"   ⚠️  Scan terminé avec avertissements")
     else:
         print(f"   ✅ Scan OK — fichier sûr")
-    
+
     print(f"   {'─'*50}")
     return hash_sha256
 
@@ -170,7 +170,7 @@ def telecharger_kaggle(output_dir="./data"):
     Nécessite : pip install kaggle + ~/.kaggle/kaggle.json OU ~/.kaggle/access_token
     """
     print(f"\n📥 Téléchargement via Kaggle API...")
-    
+
     # Vérifier que kaggle est installé
     result = subprocess.run(["which", "kaggle"], capture_output=True)
     if result.returncode != 0:
@@ -178,11 +178,11 @@ def telecharger_kaggle(output_dir="./data"):
         print("      → pip install kaggle")
         print("      → Placer kaggle.json ou access_token dans ~/.kaggle/")
         sys.exit(1)
-    
+
     # Vérifier les credentials (kaggle.json OU access_token)
     kaggle_json = Path.home() / ".kaggle" / "kaggle.json"
     access_token = Path.home() / ".kaggle" / "access_token"
-    
+
     if kaggle_json.exists():
         print("   ✅ Credentials trouvés : ~/.kaggle/kaggle.json")
     elif access_token.exists() and access_token.stat().st_size > 0:
@@ -193,9 +193,9 @@ def telecharger_kaggle(output_dir="./data"):
         print("      → Télécharger depuis https://www.kaggle.com/settings")
         print("      → Account → API → Create New Token")
         sys.exit(1)
-    
+
     Path(output_dir).mkdir(parents=True, exist_ok=True)
-    
+
     print("   Kernel : hasibalmuzdadid/anime-ratings-analysis-recommender-system")
     result = subprocess.run(
         [
@@ -205,21 +205,21 @@ def telecharger_kaggle(output_dir="./data"):
         ],
         capture_output=True, text=True
     )
-    
+
     if result.returncode != 0:
         print(f"   ❌ Erreur téléchargement : {result.stderr[:300]}")
         sys.exit(1)
-    
+
     print(f"   ✅ Téléchargement OK dans {output_dir}/")
-    
+
     # Trouver le CSV téléchargé
     data_dir = Path(output_dir)
     csv_files = list(data_dir.glob("*.csv"))
-    
+
     if not csv_files:
         # Chercher dans les sous-dossiers
         csv_files = list(data_dir.rglob("anime*.csv"))
-    
+
     if not csv_files:
         print(f"   ⚠️  Aucun CSV trouvé dans {output_dir}/")
         print(f"   Fichiers présents : {list(data_dir.iterdir())}")
@@ -233,7 +233,7 @@ def telecharger_kaggle(output_dir="./data"):
             capture_output=True, text=True
         )
         csv_files = list(data_dir.glob("anime.csv"))
-    
+
     if csv_files:
         csv_path = csv_files[0]
         print(f"   ✅ CSV trouvé : {csv_path}")
@@ -385,6 +385,57 @@ def importer(df, engine):
 
     print(f"   ✅ {count:,} lignes importées dans anime_catalog")
     print(f"   ✅ Index créé sur anime_id")
+
+    # ── Normalisation : table de référence anime_type_ref ───
+    print(f"\n📤 Normalisation : table anime_type_ref...")
+
+    with engine.connect() as conn:
+        # Recréer la table de référence (idempotent)
+        conn.execute(text("DROP TABLE IF EXISTS anime_type_ref CASCADE"))
+        conn.execute(text("""
+            CREATE TABLE anime_type_ref (
+                type_id SERIAL PRIMARY KEY,
+                type_name VARCHAR(50) UNIQUE NOT NULL
+            )
+        """))
+
+        # Peupler avec les valeurs distinctes de anime_catalog.type
+        conn.execute(text("""
+            INSERT INTO anime_type_ref (type_name)
+            SELECT DISTINCT type
+            FROM anime_catalog
+            WHERE type IS NOT NULL
+            ON CONFLICT DO NOTHING
+        """))
+
+        # Ajouter la colonne FK dans anime_catalog
+        conn.execute(text(
+            "ALTER TABLE anime_catalog ADD COLUMN IF NOT EXISTS type_id INTEGER"
+        ))
+        conn.execute(text("""
+            ALTER TABLE anime_catalog
+            ADD CONSTRAINT anime_catalog_type_id_fkey
+            FOREIGN KEY (type_id) REFERENCES anime_type_ref(type_id)
+        """))
+
+        # Mettre à jour la FK
+        conn.execute(text("""
+            UPDATE anime_catalog a
+            SET type_id = r.type_id
+            FROM anime_type_ref r
+            WHERE a.type = r.type_name
+        """))
+
+        conn.commit()
+
+        nb_types = conn.execute(text("SELECT COUNT(*) FROM anime_type_ref")).scalar()
+        nb_lies = conn.execute(text(
+            "SELECT COUNT(*) FROM anime_catalog WHERE type_id IS NOT NULL"
+        )).scalar()
+
+    print(f"   ✅ {nb_types} types distincts dans anime_type_ref")
+    print(f"   ✅ {nb_lies:,} / {count:,} lignes liées via type_id")
+
     return count
 
 
@@ -425,6 +476,7 @@ def main():
 
     print(f"\n{'=' * 60}")
     print(f"  ✅ Import terminé : {count:,} animes dans PostgreSQL")
+    print(f"  ✅ Tables créées : anime_catalog (données brutes) + anime_type_ref (référentiel types)")
     print(f"  🔑 SHA256 du fichier importé : {hash_fichier}")
     print(f"\n  ➡️  Lance maintenant Node-RED WSL pour pousser vers MongoDB")
     print(f"     http://localhost:1881")
